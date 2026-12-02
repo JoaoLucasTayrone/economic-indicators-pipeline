@@ -1,11 +1,12 @@
-"""Load (opcional): sobe os CSVs de data/ para as tabelas do Snowflake.
+"""Load: sobe os CSVs brutos de data/raw/ para o schema RAW do Snowflake.
 
-Pré-requisito: rodar sql/01_setup.sql e sql/02_tabelas.sql antes.
+Pré-requisito: rodar sql/01_setup.sql e sql/02_tabelas_raw.sql antes.
 Uso: python -m src.carregar
 """
 
 import logging
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -15,43 +16,81 @@ from snowflake.connector.pandas_tools import write_pandas
 
 log = logging.getLogger("carga")
 
-PASTA_DADOS = Path("data")
-# arquivo -> (tabela, coluna de data)
+PASTA_DADOS = Path("data/raw")
+SCHEMA_RAW = "RAW"
+# arquivo -> tabela no schema RAW
 CARGAS = {
-    "dolar.csv": ("DOLAR", "DATA"),
-    "selic.csv": ("SELIC", "DATA"),
-    "ipca.csv": ("IPCA", "MES"),
+    "ptax_cotacoes.csv": "PTAX_COTACOES",
+    "sgs_series.csv": "SGS_SERIES",
 }
 
 
+def _autenticacao() -> dict:
+    """Escolhe como autenticar, sempre a partir de variáveis de ambiente.
+
+    - SNOWFLAKE_PRIVATE_KEY (texto PEM): key-pair do usuário de serviço
+      (Airflow, CI). A chave vem de um secret; nada é gravado em disco.
+    - sem chave: externalbrowser, login de uma pessoa (SSO) pelo navegador.
+    """
+    chave_pem = os.getenv("SNOWFLAKE_PRIVATE_KEY")
+    if not chave_pem:
+        return {"authenticator": "externalbrowser"}
+
+    from cryptography.hazmat.primitives import serialization
+
+    chave = serialization.load_pem_private_key(chave_pem.encode(), password=None)
+    # O conector espera a chave em bytes no formato DER/PKCS8.
+    der = chave.private_bytes(
+        encoding=serialization.Encoding.DER,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+    return {"authenticator": "SNOWFLAKE_JWT", "private_key": der}
+
+
 def conectar():
-    # Credenciais vêm só do ambiente (.env). externalbrowser abre o login (SSO)
-    # no navegador, então nenhuma senha fica no código nem no .env.
+    # Credenciais vêm só do ambiente (.env localmente, secrets no Airflow/CI).
     load_dotenv()
     return snowflake.connector.connect(
         account=os.environ["SNOWFLAKE_ACCOUNT"],
         user=os.environ["SNOWFLAKE_USER"],
-        authenticator="externalbrowser",
         role=os.getenv("SNOWFLAKE_ROLE") or None,
         warehouse=os.getenv("SNOWFLAKE_WAREHOUSE", "ESTUDO_WH"),
         database=os.getenv("SNOWFLAKE_DATABASE", "ESTUDO_DB"),
-        schema=os.getenv("SNOWFLAKE_SCHEMA", "BCB"),
+        schema=SCHEMA_RAW,
+        **_autenticacao(),
     )
+
+
+def ler_bruto(caminho: Path, carregado_em: datetime) -> pd.DataFrame:
+    """Lê o CSV mantendo tudo como texto (dtype=str): o RAW guarda o valor original."""
+    df = pd.read_csv(caminho, dtype=str)
+    # Metadado de auditoria: quando esta versão dos dados entrou no banco.
+    df["_CARREGADO_EM"] = carregado_em
+    return df
 
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-7s %(message)s", datefmt="%H:%M:%S")
+    # Mesmo horário para todas as tabelas da execução (UTC, sem fuso: TIMESTAMP_NTZ).
+    carregado_em = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
     with conectar() as conn:
-        for arquivo, (tabela, coluna_data) in CARGAS.items():
-            df = pd.read_csv(PASTA_DADOS / arquivo)
-            # Objetos date viram DATE no Snowflake (string viraria erro de tipo).
-            df[coluna_data] = pd.to_datetime(df[coluna_data]).dt.date
-            # overwrite=True faz TRUNCATE + COPY: recarregar não duplica linhas e
-            # mantém os tipos definidos em 02_tabelas.sql.
-            ok, _, linhas, _ = write_pandas(conn, df, tabela, overwrite=True, auto_create_table=False)
+        for arquivo, tabela in CARGAS.items():
+            df = ler_bruto(PASTA_DADOS / arquivo, carregado_em)
+            # Recarga completa: esvazia e copia de novo, então rodar duas vezes
+            # não duplica linhas. O TRUNCATE é explícito (e não overwrite=True)
+            # porque o overwrite do write_pandas tenta CREATE TABLE, privilégio
+            # que a role do pipeline não tem no RAW (privilégio mínimo).
+            conn.cursor().execute(f"TRUNCATE TABLE {SCHEMA_RAW}.{tabela}")
+            # COPY para a tabela existente, mantendo os tipos de 02_tabelas_raw.sql.
+            # use_logical_type grava o datetime como TIMESTAMP (sem ele, vira número).
+            ok, _, linhas, _ = write_pandas(
+                conn, df, tabela, schema=SCHEMA_RAW,
+                auto_create_table=False, use_logical_type=True,
+            )
             if not ok:
-                raise RuntimeError(f"Falha ao carregar {tabela}")
-            log.info("%s: %d linhas carregadas", tabela, linhas)
+                raise RuntimeError(f"Falha ao carregar {SCHEMA_RAW}.{tabela}")
+            log.info("%s.%s: %d linhas carregadas", SCHEMA_RAW, tabela, linhas)
 
 
 if __name__ == "__main__":
