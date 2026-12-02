@@ -1,0 +1,14 @@
+# O que nunca vai para dentro da imagem.
+# Segredos
+.env
+*.p8
+*.pem
+# Dados e artefatos locais
+data/
+.venv/
+__pycache__/
+.pytest_cache/
+# Não fazem parte do runtime
+.git/
+.github/
+Lembretes.md
