@@ -1,4 +1,4 @@
--- 01_setup.sql: cria a infraestrutura (warehouse, database e schema).
+-- 01_setup.sql: cria a infraestrutura (warehouse, database e schemas).
 -- IF NOT EXISTS deixa o script reexecutável sem erro.
 
 -- XSMALL é o menor (e mais barato) tamanho: sobra para alguns milhares de linhas.
@@ -13,7 +13,11 @@ CREATE WAREHOUSE IF NOT EXISTS ESTUDO_WH
 
 CREATE DATABASE IF NOT EXISTS ESTUDO_DB;
 
+-- ELT em camadas:
+--   RAW: dados exatamente como vieram das APIs (carregados pelo Python).
+--   BCB: modelos do dbt (staging e marts), prontos para análise.
+CREATE SCHEMA IF NOT EXISTS ESTUDO_DB.RAW;
 CREATE SCHEMA IF NOT EXISTS ESTUDO_DB.BCB;
 
 USE WAREHOUSE ESTUDO_WH;
-USE SCHEMA ESTUDO_DB.BCB;
+USE SCHEMA ESTUDO_DB.RAW;
