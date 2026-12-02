@@ -4,6 +4,7 @@ name: testes
 on:
   push:
   pull_request:
+  workflow_dispatch:  # botão "Run workflow" para rodar sob demanda
 
 jobs:
   pytest:
