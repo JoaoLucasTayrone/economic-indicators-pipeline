@@ -30,9 +30,14 @@ def _autenticacao() -> dict:
 
     - SNOWFLAKE_PRIVATE_KEY (texto PEM): key-pair do usuário de serviço
       (Airflow, CI). A chave vem de um secret; nada é gravado em disco.
+    - SNOWFLAKE_PRIVATE_KEY_FILE: caminho de um arquivo PEM montado no
+      container (ex.: /run/secrets/...), convenção _FILE das imagens Docker.
     - sem chave: externalbrowser, login de uma pessoa (SSO) pelo navegador.
     """
     chave_pem = os.getenv("SNOWFLAKE_PRIVATE_KEY")
+    arquivo_chave = os.getenv("SNOWFLAKE_PRIVATE_KEY_FILE")
+    if not chave_pem and arquivo_chave:
+        chave_pem = Path(arquivo_chave).read_text()
     if not chave_pem:
         return {"authenticator": "externalbrowser"}
 
