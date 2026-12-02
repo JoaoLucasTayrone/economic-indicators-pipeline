@@ -1,10 +1,8 @@
 # Economic Indicators Pipeline
 
-A Python pipeline that extracts the **USD/BRL exchange rate**, the **Selic target rate** and **IPCA inflation** from the Central Bank of Brazil's public APIs, joins the series and loads everything into **Snowflake**, ready to answer questions like:
+A Python ETL pipeline that extracts the **USD/BRL exchange rate**, the **Selic target rate** and **IPCA inflation** from the Central Bank of Brazil's public APIs, produces clean, deterministic CSV files and loads them into **Snowflake**. Inside Snowflake, the series are combined into analysis-ready tables that answer questions like:
 
-> *"What was the average dollar rate each month, and what was inflation in that same month?"*
-
-> **Status:** under active development. See the [roadmap](#roadmap).
+> *"What was the Selic rate in effect on each trading day, and how did the dollar and inflation move that month?"*
 
 ---
 
@@ -12,160 +10,168 @@ A Python pipeline that extracts the **USD/BRL exchange rate**, the **Selic targe
 
 | Layer | Tools |
 |---|---|
-| Language | Python |
+| Language | Python 3.11+ |
 | Extraction | `requests` |
 | Transformation | `pandas` |
-| Storage | Snowflake (`snowflake-connector-python`) |
-
-## Key engineering problems
-
-- **API windowing:** splitting long date ranges to respect per-request limits.
-- **Resilience:** retries with exponential backoff, and controlled failure on network loss.
-- **Joining mixed frequencies:** daily exchange rates, event-driven Selic changes and monthly IPCA.
-- **Idempotent writes:** rerunning the pipeline never duplicates rows.
-- **Incremental loads:** fetching only the dates not yet stored.
-
----
-
-## Data sources
-
-The series come from two public APIs of the Central Bank of Brazil (BCB):
-
-| Series | API | Identifier | Frequency | Unit |
-|---|---|---|---|---|
-| USD/BRL (selling rate) | PTAX | `CotacaoDolarPeriodo` | Daily (business days) | BRL |
-| Selic target rate (set by Copom) | SGS | code `432` | Changes at Copom meetings | % per year |
-| IPCA (monthly change) | SGS | code `433` | Monthly | % per month |
-
-*Selic is Brazil's benchmark interest rate, set by the Monetary Policy Committee (Copom). IPCA is Brazil's official consumer price index.*
-
-**PTAX** (official exchange rates, OData standard):
-
-```
-https://olinda.bcb.gov.br/olinda/servico/PTAX/versao/v1/odata/CotacaoDolarPeriodo(dataInicial=@dataInicial,dataFinalCotacao=@dataFinalCotacao)?@dataInicial='mm-dd-yyyy'&@dataFinalCotacao='mm-dd-yyyy'&$format=json
-```
-
-**SGS** (Time Series Management System):
-
-```
-https://api.bcb.gov.br/dados/serie/bcdata.sgs.{code}/dados?formato=json&dataInicial=dd/mm/yyyy&dataFinal=dd/mm/yyyy
-```
-
-### API behavior observed in practice
-
-Neither API has formal documentation. The behavior below was mapped through direct testing against the endpoints.
-
-**PTAX**
-
-- **The response is an object, not a list.** Records live in `response["value"]`, with fields such as `cotacaoVenda` (a number) and `dataHoraCotacao` (a date-time string).
-- **Dates use the `mm-dd-yyyy` format wrapped in single quotes** in the request, because that is how OData represents a string literal.
-
-**SGS**
-
-- **Values come back as strings.** The response looks like `[{"data": "01/10/2026", "valor": "0.14"}]`, and both `data` and `valor` need to be converted.
-- **Dates use the `dd/mm/yyyy` format**, in both the request and the response.
-- **A `404` is not always an error.** A period with no data returns `404` with `Value(s) not found` in the body. It should be treated as an empty list and not retried.
-- **IPCA is published with a lag.** IBGE (the national statistics office) releases each month's index around the 10th of the following month, so the current month never has an IPCA value.
-- **Daily series have a maximum period per request**, so long ranges must be split into request windows.
-
-Because the two APIs return different formats, the transformation step converts both into a common shape (`date`, `value`) before joining the series.
+| Load | `snowflake-connector-python` (`write_pandas`) |
+| Warehouse modeling | Snowflake SQL (`ASOF JOIN`) |
+| Tests | `pytest` |
 
 ---
 
 ## Architecture
 
 ```
- ┌──────────────┐     ┌──────────────────┐     ┌─────────────────────┐
- │   BCB APIs   │ ──▶ │    Extraction    │ ──▶ │   Transformation    │
- │ (PTAX + SGS) │     │ windows + retry  │     │  types, dedup,      │
- └──────────────┘     └──────────────────┘     │  current Selic,     │
-                                               │  monthly averages   │
-                                               └──────────┬──────────┘
-                                                          ▼
-                                               ┌─────────────────────┐
-                                               │  Load (Snowflake)   │
-                                               │  idempotent and     │
-                                               │  incremental        │
-                                               └─────────────────────┘
+ ┌──────────────┐    ┌───────────────────┐    ┌──────────────────────┐    ┌──────────────────────┐
+ │   BCB APIs   │──▶ │  src/extrair.py   │──▶ │ src/transformar.py   │──▶ │  data/*.csv          │
+ │ (PTAX + SGS) │    │ 1-year windows,   │    │ typing, validation,  │    │ dolar / selic / ipca │
+ └──────────────┘    │ timeout + retry   │    │ dedup, sorting       │    └──────────┬───────────┘
+                     └───────────────────┘    └──────────────────────┘               │
+                                                                                     ▼
+                     ┌───────────────────────────────────────────────┐    ┌──────────────────────┐
+                     │ Snowflake: sql/03_transformacao.sql           │◀── │  src/carregar.py     │
+                     │ DIARIO (ASOF JOIN dollar × Selic) and MENSAL  │    │  write_pandas        │
+                     └───────────────────────────────────────────────┘    └──────────────────────┘
 ```
 
-### Tables
+`src/main.py` orchestrates extract and transform; loading is a separate, optional step so the CSVs can be produced and inspected without warehouse credentials.
 
-| Table | Contents | Grain |
-|---|---|---|
-| `raw_series` | Raw data: `codigo`, `data`, `valor` | 1 row per series per date |
-| `diario` (daily) | `data`, `dolar`, `selic_vigente` (Selic in effect) | 1 row per day with an exchange rate |
-| `mensal` (monthly) | `mes`, `dolar_medio`, `ipca` | 1 row per month |
+### Project layout
+
+```
+src/
+  extrair.py         Extract: HTTP calls, date windows, retry with backoff
+  transformar.py     Transform: pure functions (records -> DataFrame) + CSV writer
+  main.py            CLI entry point and run summary
+  carregar.py        Load: CSVs -> Snowflake tables
+sql/
+  01_setup.sql       Warehouse, database and schema
+  02_tabelas.sql     Raw tables (DOLAR, SELIC, IPCA)
+  03_transformacao.sql  DIARIO and MENSAL
+  04_validacao.sql   Row counts, date ranges, null checks
+tests/               pytest suite (transformations, windowing, retry)
+```
+
+---
+
+## Data sources
+
+| Series | API | Identifier | Frequency | Unit |
+|---|---|---|---|---|
+| USD/BRL (buy and sell) | PTAX (Olinda, OData) | `CotacaoDolarPeriodo` | Business days | BRL |
+| Selic target rate (set by Copom) | SGS | code `432` | Daily (calendar days) | % per year |
+| IPCA (monthly change) | SGS | code `433` | Monthly | % per month |
+
+*Selic is Brazil's benchmark interest rate, set by the Monetary Policy Committee (Copom). IPCA is Brazil's official consumer price index.*
+
+### API behavior
+
+The pipeline is built around the actual response contracts of both APIs:
+
+**PTAX**
+- Request dates use `MM-DD-YYYY` **wrapped in single quotes** (`@dataInicial='01-31-2020'`), because that is how OData represents a string literal.
+- The response is an object; records live in `value`, with numeric `cotacaoCompra` / `cotacaoVenda` and a `dataHoraCotacao` timestamp whose fractional-second precision varies (`.762` vs `.538969`).
+- A day can carry more than one quote (e.g. 2025-04-23 has two records milliseconds apart).
+
+**SGS**
+- Values are strings (`{"data": "01/10/2026", "valor": "0.14"}`), with dates in `dd/mm/yyyy`.
+- Series 432 has one row per calendar day, weekends included.
+- Daily series reject windows longer than 10 years per request.
+- A period with no data returns **HTTP 404** with `Value(s) not found`. This is an empty result, not a failure.
+- IPCA is released around the 10th of the following month, so the latest month is always one or two months behind.
+
+---
+
+## Engineering decisions
+
+**Separate E, T and L.** `extrair.py` only does network I/O and returns raw records; `transformar.py` holds pure functions with no network or disk access, which makes them trivially testable; `main.py` wires them together. Swapping the source or the destination does not touch the cleaning logic.
+
+**1-year request windows.** Every series is fetched in non-overlapping one-year windows (`janelas_anuais`). SGS enforces a 10-year cap on daily series, and PTAX has no documented limit, so a single uniform window size keeps every request small, bounded and well below any limit. Windows starting on Feb 29 roll over to Mar 1.
+
+**Timeout and retry with exponential backoff.** Every request has a 30s timeout. Connection errors, timeouts, HTTP 429 and 5xx are retried up to 3 times, waiting 1s, 2s and 4s (4 attempts in total). Other 4xx responses fail immediately, since repeating a malformed request cannot succeed. The SGS "no data" 404 is mapped to an empty list and never retried.
+
+**Validate, discard and report — never crash on a bad row.** Dates and numbers are parsed with `errors="coerce"`; rows that fail are dropped and counted by reason, and the run summary reports them. A single malformed record does not abort a seven-year extraction.
+
+**Deterministic deduplication.** For the dollar, records are sorted by full timestamp and the last quote of each day is kept, so the result does not depend on the order the API returns. SGS series drop repeated dates the same way.
+
+**Idempotent output.** Two runs over the same period produce byte-identical files: fixed decimal places (`4.50`, not `4.5`), `\n` line endings on every OS, UTF-8, sorted rows, no index column. This makes `diff`/hash checks meaningful and keeps reloads predictable. (With the default `--ate`, "yesterday" moves forward each day, so runs on different days naturally cover different periods.)
+
+**Exact decimals in Snowflake.** Values are stored as `NUMBER(p, s)` rather than `FLOAT`, matching the precision the source publishes (4 places for PTAX, 2 for Selic and IPCA) without binary rounding artifacts.
+
+**Idempotent load.** `write_pandas(..., overwrite=True, auto_create_table=False)` truncates and reloads each table, so re-running the load never duplicates rows and preserves the column types defined in `02_tabelas.sql`. The SQL scripts use `IF NOT EXISTS` / `CREATE OR REPLACE` and are safe to re-run.
+
+**Selic in effect via `ASOF JOIN`.** `DIARIO` pairs each trading day with the most recent Selic row whose date is `<=` that day. Unlike an equality join, this stays correct even if the Selic series has gaps, and it expresses "last known value" directly instead of a correlated subquery or window-function workaround.
+
+**Credentials never in code.** `carregar.py` reads account and user from environment variables (loaded from `.env`, which is git-ignored) and authenticates with `authenticator='externalbrowser'`, so no password is stored anywhere.
 
 ---
 
 ## Getting started
 
-**Requirements:** Python 3.10+ and a Snowflake account (the free trial works).
-
 ```bash
 git clone <repository-url>
 cd Pipeline_indicadores_economicos
-pip install requests pandas snowflake-connector-python
+python -m venv .venv
+.venv\Scripts\activate          # Windows  (Linux/macOS: source .venv/bin/activate)
+pip install -r requirements.txt
 ```
 
-**Credentials:** the pipeline reads its connection settings from environment variables. Credentials never go in the code or the repository.
-
-| Variable | Example |
-|---|---|
-| `SNOWFLAKE_ACCOUNT` | `abc12345.sa-east-1` |
-| `SNOWFLAKE_USER` | `my_user` |
-| `SNOWFLAKE_PASSWORD` | *(your password)* |
-| `SNOWFLAKE_WAREHOUSE` | `COMPUTE_WH` |
-| `SNOWFLAKE_DATABASE` | `INDICADORES` |
-| `SNOWFLAKE_SCHEMA` | `PUBLIC` |
-
-**Current entry point** (extraction):
+### 1. Extract and transform
 
 ```bash
-python Extract.py
+python -m src.main --desde 2020-01-01
 ```
 
-**Target CLI** (Stage 5):
+Options: `--ate AAAA-MM-DD` (default: yesterday) and `--saida <dir>` (default: `data/`).
+
+Output:
+
+| File | Columns | Notes |
+|---|---|---|
+| `data/dolar.csv` | `DATA, COMPRA, VENDA` | one row per business day, 4 decimals |
+| `data/selic.csv` | `DATA, META` | one row per calendar day, 2 decimals |
+| `data/ipca.csv` | `MES, VARIACAO` | `MES` is the first day of the month |
+
+The run ends with a summary of rows per file, period covered and rows discarded by reason:
+
+```
+===== Resumo =====
+dolar.csv   1733 linhas | 2020-01-02 a 2026-11-27 | 1734 recebidas da API
+               1 descartadas: mais de uma cotação no dia (mantida a última)
+selic.csv   2525 linhas | 2020-01-01 a 2026-11-29 | 2525 recebidas da API
+ipca.csv      82 linhas | 2020-01-01 a 2026-10-01 | 82 recebidas da API
+```
+
+### 2. Load into Snowflake
+
+1. Run `sql/01_setup.sql` and `sql/02_tabelas.sql` in a Snowflake worksheet.
+2. Copy `.env.example` to `.env` and fill in `SNOWFLAKE_ACCOUNT` and `SNOWFLAKE_USER`.
+3. Load the CSVs (a browser window opens for login):
+   ```bash
+   python -m src.carregar
+   ```
+4. Run `sql/03_transformacao.sql` to build `DIARIO` and `MENSAL`.
+5. Run `sql/04_validacao.sql`: row counts and date ranges per table, and `RESULTADO = OK` for the Selic null check.
+
+### Tests
 
 ```bash
-python pipeline.py --desde 2015-01-01
+python -m pytest
 ```
 
----
-
-<!--
-## Technical decisions
-
-Uncomment and fill in each item as its stage is completed:
-
-- **Selic in effect for each day:** approach and Big-O complexity.
-- **Deduplication and idempotency:** how a rerun never duplicates rows.
-- **Incremental load:** how the pipeline finds what is already loaded.
-- **Network failures:** retry strategy and protection against partial writes.
+Covers parsing, invalid-row handling, same-day deduplication, IPCA month normalization, deterministic CSV output, date windowing (including leap days) and retry/backoff behavior with a fake HTTP session.
 
 ---
--->
 
 ## Roadmap
 
-- [ ] **Stage 1: Extraction**
-  - [x] USD/BRL fetched from the PTAX API
-  - [x] Selic and IPCA fetched from the SGS API
-  - [ ] Fetch functions for each API with a common `(start, end)` interface
-  - [ ] Retry with exponential backoff (1s, 2s, 4s)
-  - [ ] Automatic splitting of long periods into windows
-- [ ] **Stage 2: Transformation**
-  - [ ] Type conversion, with invalid rows discarded and logged
-  - [ ] Duplicate removal
-  - [ ] Selic in effect for each day with an exchange rate
-  - [ ] Monthly average dollar rate + that month's IPCA
-- [ ] **Stage 3: Load**: `raw_series`, `diario` and `mensal` tables, with no duplicates
-- [ ] **Stage 4: Incremental load**: fetch only the dates not yet in the database
-- [ ] **Stage 5: Finishing touches**: CLI, file logging and a run summary
-
-### Extras
-
-- [ ] `pytest` tests for the transformation functions
+- [x] Extraction with 1-year windows, timeout and retry with exponential backoff
+- [x] Transformation with validation, deduplication and a discard report
+- [x] Deterministic CSV output
+- [x] Snowflake setup, raw tables, `DIARIO` (`ASOF JOIN`) and `MENSAL`
+- [x] Idempotent load with `write_pandas`
+- [x] `pytest` suite
+- [ ] Incremental load: fetch only dates after the latest one stored
+- [ ] Monthly average dollar rate in `MENSAL`
 - [ ] Parallel extraction with `ThreadPoolExecutor`
-- [ ] Docker container
+- [ ] Scheduled runs (Snowflake task or CI)
