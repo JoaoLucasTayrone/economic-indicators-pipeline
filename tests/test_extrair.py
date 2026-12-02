@@ -68,3 +68,23 @@ def test_404_sem_dados_do_sgs_vira_lista_vazia(esperas):
     sessao = SessaoFalsa([RespostaFalsa(404, texto=corpo)])
     assert extrair.extrair_sgs(433, extrair.date(2026, 11, 20), extrair.date(2026, 11, 29), sessao) == []
     assert esperas == []
+
+
+# ---------- janelas (função pura) ----------
+
+def test_janelas_anuais_cobrem_o_periodo_sem_sobrepor():
+    janelas = extrair.janelas_anuais(extrair.date(2020, 1, 1), extrair.date(2021, 6, 30))
+    assert janelas == [
+        (extrair.date(2020, 1, 1), extrair.date(2020, 12, 31)),
+        (extrair.date(2021, 1, 1), extrair.date(2021, 6, 30)),
+    ]
+
+
+def test_janelas_anuais_comecando_em_29_de_fevereiro():
+    janelas = extrair.janelas_anuais(extrair.date(2020, 2, 29), extrair.date(2021, 12, 31))
+    assert janelas[0] == (extrair.date(2020, 2, 29), extrair.date(2021, 2, 28))
+    assert janelas[1][0] == extrair.date(2021, 3, 1)
+
+
+def test_janelas_anuais_periodo_invertido():
+    assert extrair.janelas_anuais(extrair.date(2021, 1, 1), extrair.date(2020, 1, 1)) == []

@@ -1,4 +1,7 @@
-"""Orquestra o pipeline: extrai, transforma e grava os CSVs em data/.
+"""Extract: busca as séries no Banco Central e grava os dados BRUTOS em data/raw/.
+
+ELT: aqui não há limpeza nem conversão de tipos. Tudo é gravado como texto,
+exatamente como a API mandou; a transformação acontece depois, no dbt.
 
 Uso: python -m src.main --desde 2020-01-01
 """
@@ -8,28 +11,53 @@ import logging
 from datetime import date, timedelta
 from pathlib import Path
 
-from src import extrair, transformar
+import pandas as pd
 
-log = logging.getLogger("pipeline")
+from src import extrair
 
-PASTA_SAIDA = Path("data")
+log = logging.getLogger("extracao")
+
+PASTA_SAIDA = Path("data/raw")
+
+# Campo da API -> coluna da tabela RAW (mesmo nome, só em maiúsculas/snake_case).
+COLUNAS_PTAX = {
+    "cotacaoCompra": "COTACAO_COMPRA",
+    "cotacaoVenda": "COTACAO_VENDA",
+    "dataHoraCotacao": "DATA_HORA_COTACAO",
+}
+
+
+def _texto(valor):
+    # None continua None (vira NULL no banco); o resto vira string sem alteração.
+    return None if valor is None else str(valor)
+
+
+def ptax_para_tabela(registros: list[dict]) -> pd.DataFrame:
+    """Registros da PTAX -> DataFrame só de texto, na ordem recebida."""
+    linhas = [{coluna: _texto(r.get(campo)) for campo, coluna in COLUNAS_PTAX.items()} for r in registros]
+    return pd.DataFrame(linhas, columns=list(COLUNAS_PTAX.values()), dtype="object")
+
+
+def sgs_para_tabela(codigo: int, registros: list[dict]) -> pd.DataFrame:
+    """Registros do SGS -> DataFrame com o código da série (as duas séries vão para a mesma tabela)."""
+    linhas = [{"CODIGO_SERIE": str(codigo), "DATA": _texto(r.get("data")), "VALOR": _texto(r.get("valor"))} for r in registros]
+    return pd.DataFrame(linhas, columns=["CODIGO_SERIE", "DATA", "VALOR"], dtype="object")
+
+
+def salvar(df: pd.DataFrame, caminho: Path) -> None:
+    caminho.parent.mkdir(parents=True, exist_ok=True)
+    # \n em qualquer SO: mesma resposta da API -> mesmo arquivo, byte a byte.
+    df.to_csv(caminho, index=False, lineterminator="\n", encoding="utf-8")
 
 
 def _args() -> argparse.Namespace:
     ontem = date.today() - timedelta(days=1)
-    p = argparse.ArgumentParser(description="Extrai dólar, Selic e IPCA do Banco Central.")
+    p = argparse.ArgumentParser(description="Extrai dólar, Selic e IPCA do Banco Central (dados brutos).")
     p.add_argument("--desde", type=date.fromisoformat, required=True, help="data inicial AAAA-MM-DD")
     # Padrão é ontem: o dia de hoje ainda pode não ter cotação publicada.
     p.add_argument("--ate", type=date.fromisoformat, default=ontem, help="data final (padrão: ontem)")
-    p.add_argument("--saida", type=Path, default=PASTA_SAIDA, help="pasta dos CSVs")
+    p.add_argument("--saida", type=Path, default=PASTA_SAIDA, help="pasta dos CSVs brutos")
     return p.parse_args()
-
-
-def _checar_dolar(df) -> None:
-    """Checagem de sanidade: avisa (não falha) se algo parecer fora do normal."""
-    fora = df[(df["VENDA"] < 3) | (df["VENDA"] > 8)]
-    if not fora.empty:
-        log.warning("%d cotações de venda fora da faixa R$ 3–8", len(fora))
 
 
 def main() -> None:
@@ -39,31 +67,21 @@ def main() -> None:
         raise SystemExit(f"--desde ({args.desde}) é depois de --ate ({args.ate})")
     log.info("Período: %s a %s", args.desde, args.ate)
 
-    # (arquivo, casas decimais, função de extração, função de transformação)
-    etapas = [
-        ("dolar.csv", 4, lambda: extrair.extrair_dolar(args.desde, args.ate), transformar.transformar_dolar),
-        ("selic.csv", 2, lambda: extrair.extrair_sgs(extrair.SERIE_SELIC_META, args.desde, args.ate), transformar.transformar_selic),
-        ("ipca.csv", 2, lambda: extrair.extrair_sgs(extrair.SERIE_IPCA, args.desde, args.ate), transformar.transformar_ipca),
-    ]
-
-    resumo = []
-    for arquivo, casas, extrai, transforma in etapas:
-        brutos = extrai()
-        df, descartes = transforma(brutos)
-        if arquivo == "dolar.csv":
-            _checar_dolar(df)
-        transformar.salvar_csv(df, args.saida / arquivo, casas)
-        resumo.append((arquivo, len(brutos), df, descartes))
+    ptax = ptax_para_tabela(extrair.extrair_dolar(args.desde, args.ate))
+    sgs = pd.concat(
+        [
+            sgs_para_tabela(codigo, extrair.extrair_sgs(codigo, args.desde, args.ate))
+            for codigo in (extrair.SERIE_SELIC_META, extrair.SERIE_IPCA)
+        ],
+        ignore_index=True,
+    )
+    salvar(ptax, args.saida / "ptax_cotacoes.csv")
+    salvar(sgs, args.saida / "sgs_series.csv")
 
     log.info("===== Resumo =====")
-    for arquivo, n_brutos, df, descartes in resumo:
-        coluna_data = df.columns[0]
-        periodo = f"{df[coluna_data].min():%Y-%m-%d} a {df[coluna_data].max():%Y-%m-%d}" if len(df) else "vazio"
-        log.info("%-10s %5d linhas | %s | %d recebidas da API", arquivo, len(df), periodo, n_brutos)
-        for motivo, qtd in descartes.items():
-            log.info("%-10s %5d descartadas: %s", "", qtd, motivo)
-        if not descartes:
-            log.info("%-10s %5d descartadas", "", 0)
+    log.info("ptax_cotacoes.csv %5d linhas", len(ptax))
+    for codigo, qtd in sgs["CODIGO_SERIE"].value_counts().sort_index().items():
+        log.info("sgs_series.csv    %5d linhas (série %s)", qtd, codigo)
 
 
 if __name__ == "__main__":
