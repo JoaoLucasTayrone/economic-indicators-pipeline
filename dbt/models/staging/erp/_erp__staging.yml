@@ -1,0 +1,44 @@
+version: 2
+
+# Uma linha por id (versão atual). unique prova que a deduplicação funcionou.
+models:
+  - name: stg_erp__fornecedores
+    columns:
+      - name: fornecedor_id
+        tests: [unique, not_null]
+
+  - name: stg_erp__clientes
+    columns:
+      - name: cliente_id
+        tests: [unique, not_null]
+
+  - name: stg_erp__pedidos_importacao
+    columns:
+      - name: pedido_id
+        tests: [unique, not_null]
+      - name: fornecedor_id
+        tests:
+          - relationships:
+              arguments: {to: ref('stg_erp__fornecedores'), field: fornecedor_id}
+      - name: status
+        tests:
+          - accepted_values:
+              arguments: {values: ['aberto', 'pago', 'cancelado']}
+
+  - name: stg_erp__contratos
+    columns:
+      - name: contrato_id
+        tests: [unique, not_null]
+      - name: cliente_id
+        tests:
+          - relationships:
+              arguments: {to: ref('stg_erp__clientes'), field: cliente_id}
+      - name: status
+        tests:
+          - accepted_values:
+              arguments: {values: ['ativo', 'encerrado', 'cancelado']}
+
+  - name: stg_erp__emprestimos
+    columns:
+      - name: emprestimo_id
+        tests: [unique, not_null]

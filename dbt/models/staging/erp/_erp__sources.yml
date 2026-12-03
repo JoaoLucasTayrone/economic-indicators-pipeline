@@ -1,0 +1,19 @@
+version: 2
+
+# ERP fictício da "Atlântica Importadora" (dados sintéticos), carregado por
+# src.ingerir_erp. Append-only: cada mudança no ERP é uma nova linha no RAW.
+sources:
+  - name: erp
+    schema: RAW
+    description: Cópia incremental do banco transacional (Postgres) da empresa fictícia.
+    tables:
+      - name: fornecedores
+        identifier: ERP_FORNECEDORES
+      - name: clientes
+        identifier: ERP_CLIENTES
+      - name: pedidos_importacao
+        identifier: ERP_PEDIDOS_IMPORTACAO
+      - name: contratos
+        identifier: ERP_CONTRATOS
+      - name: emprestimos
+        identifier: ERP_EMPRESTIMOS
