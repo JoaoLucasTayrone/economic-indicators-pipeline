@@ -1,0 +1,20 @@
+# Conexão do dbt com o Snowflake. Nenhum segredo aqui: tudo vem de variáveis
+# de ambiente (as mesmas do src.carregar), e a chave privada é um arquivo montado.
+bcb:
+  target: prod
+  outputs:
+    # prod: publica em ESTUDO_DB.BCB (o que a semantic view lê).
+    prod: &snowflake
+      type: snowflake
+      account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+      user: "{{ env_var('SNOWFLAKE_USER') }}"
+      role: "{{ env_var('SNOWFLAKE_ROLE') }}"
+      private_key_path: "{{ env_var('SNOWFLAKE_PRIVATE_KEY_FILE') }}"
+      warehouse: "{{ env_var('SNOWFLAKE_WAREHOUSE', 'ESTUDO_WH') }}"
+      database: "{{ env_var('SNOWFLAKE_DATABASE', 'ESTUDO_DB') }}"
+      schema: BCB
+      threads: 4
+    # ci: mesma conexão, schema isolado. Testar não mexe no que está publicado.
+    ci:
+      <<: *snowflake
+      schema: BCB_CI

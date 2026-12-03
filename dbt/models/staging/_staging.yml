@@ -1,0 +1,29 @@
+version: 2
+
+# Contrato da camada staging: se a API mandar algo fora disso, o build falha.
+models:
+  - name: stg_dolar
+    description: Última cotação PTAX de cada dia útil, já tipada.
+    columns:
+      - name: data
+        tests: [unique, not_null]
+      - name: compra
+        tests: [not_null]
+      - name: venda
+        tests: [not_null]
+
+  - name: stg_selic
+    description: Selic meta (% a.a.) por dia corrido.
+    columns:
+      - name: data
+        tests: [unique, not_null]
+      - name: meta
+        tests: [not_null]
+
+  - name: stg_ipca
+    description: Variação mensal do IPCA (%).
+    columns:
+      - name: mes
+        tests: [unique, not_null]
+      - name: variacao
+        tests: [not_null]

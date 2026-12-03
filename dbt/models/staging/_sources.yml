@@ -1,0 +1,13 @@
+version: 2
+
+# Tabelas que o Python carrega (src.carregar). Declarar como source dá linhagem:
+# o dbt sabe que tudo começa aqui e desenha isso no grafo da documentação.
+sources:
+  - name: raw
+    schema: RAW
+    description: Dados brutos do Banco Central, como a API devolveu (tudo texto).
+    tables:
+      - name: ptax_cotacoes
+        description: Cotações PTAX do dólar (API Olinda). Pode ter mais de uma por dia.
+      - name: sgs_series
+        description: Séries do SGS empilhadas (432 = Selic meta, 433 = IPCA).

@@ -1,0 +1,23 @@
+# Projeto dbt: o T do ELT. Lê o RAW (texto bruto) e publica as tabelas
+# analíticas DIARIO e MENSAL no schema BCB.
+name: bcb
+version: "1.0.0"
+profile: bcb
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+test-paths: ["tests"]
+
+models:
+  bcb:
+    # staging: limpeza 1:1 com a fonte (tipos, dedup). Views: não guardam dado,
+    # sempre refletem o RAW atual e não custam armazenamento.
+    staging:
+      +materialized: view
+      +schema: staging
+    # marts: tabelas prontas para consumo (semantic view, BI). Tabela física
+    # porque são lidas muitas vezes e o ASOF JOIN não precisa rodar a cada consulta.
+    marts:
+      +materialized: table
+      # Recriar a tabela mantém os grants que outras roles já tinham.
+      +copy_grants: true
