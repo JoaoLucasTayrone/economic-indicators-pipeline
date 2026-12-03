@@ -1,0 +1,56 @@
+# Ambiente local: o ERP fictício (Postgres) e o pipeline como serviço.
+#   docker compose up -d erp-db                  sobe o banco do ERP
+#   docker compose run --rm pipeline <comando>   roda uma etapa do pipeline
+# Credenciais e caminhos vêm do .env (nunca deste arquivo).
+name: pipeline-bcb
+
+services:
+  # Banco transacional da empresa fictícia: a fonte que o pipeline extrai.
+  erp-db:
+    image: postgres:17.12-alpine
+    environment:
+      POSTGRES_DB: ${ERP_DB_NAME}
+      POSTGRES_USER: ${ERP_DB_USER}
+      POSTGRES_PASSWORD: ${ERP_DB_PASSWORD}
+    # Só 127.0.0.1: acessível pelo DBeaver/VS Code desta máquina, não pela rede.
+    # Porta do host vem do .env (ERP_DB_PORT): evita conflito com um Postgres local.
+    ports:
+      - "127.0.0.1:${ERP_DB_PORT}:5432"
+    volumes:
+      - erp-dados:/var/lib/postgresql/data                              # dados sobrevivem ao container
+      - ./erp/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro  # cria as tabelas na 1ª subida
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      retries: 10
+
+  # Imagem do pipeline (E, L e dbt). Não fica rodando: cada etapa é um
+  # `docker compose run`, como o Airflow fará depois.
+  pipeline:
+    build: .
+    image: pipeline-bcb
+    profiles: ["jobs"]
+    env_file: .env
+    environment:
+      # Sobrescreve o .env: dentro da rede do compose o ERP se chama erp-db.
+      ERP_DB_HOST: erp-db
+      ERP_DB_PORT: "5432"
+      # O pipeline usa o usuário de serviço, nunca o login de uma pessoa.
+      SNOWFLAKE_USER: PIPELINE_BCB
+      SNOWFLAKE_ROLE: PIPELINE_BCB_ROLE
+      SNOWFLAKE_PRIVATE_KEY_FILE: /run/secrets/snowflake_key
+    secrets:
+      - snowflake_key
+    volumes:
+      - ./data:/app/data
+    depends_on:
+      erp-db:
+        condition: service_healthy
+
+secrets:
+  # Chave privada montada como arquivo só de leitura em /run/secrets/.
+  snowflake_key:
+    file: ${SNOWFLAKE_PRIVATE_KEY_PATH}
+
+volumes:
+  erp-dados:
