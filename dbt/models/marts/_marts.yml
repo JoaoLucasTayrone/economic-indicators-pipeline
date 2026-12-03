@@ -1,0 +1,24 @@
+version: 2
+
+# Substitui o antigo sql/04_validacao.sql: as checagens rodam a cada build.
+models:
+  - name: diario
+    description: Um dia útil por linha. Lido pela semantic view ESTUDO_DB.BCB.INDICADORES.
+    columns:
+      - name: data
+        tests: [unique, not_null]
+      - name: mes
+        tests: [not_null]
+      - name: dolar_venda
+        tests: [not_null]
+      # Nulo aqui = dia do dólar anterior à primeira data da Selic (ASOF sem par).
+      - name: selic_meta
+        tests: [not_null]
+
+  - name: mensal
+    description: Um mês por linha com a variação do IPCA.
+    columns:
+      - name: mes
+        tests: [unique, not_null]
+      - name: ipca_variacao
+        tests: [not_null]
