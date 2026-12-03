@@ -6,6 +6,7 @@ profile: bcb
 
 model-paths: ["models"]
 macro-paths: ["macros"]
+seed-paths: ["seeds"]
 test-paths: ["tests"]
 
 models:
@@ -21,3 +22,11 @@ models:
       +materialized: table
       # Recriar a tabela mantém os grants que outras roles já tinham.
       +copy_grants: true
+      # Dados da empresa fictícia num schema próprio (EMPRESA), separados dos
+      # indicadores públicos (BCB): permissões e consumo independentes.
+      empresa:
+        +schema: empresa
+
+seeds:
+  bcb:
+    +schema: empresa

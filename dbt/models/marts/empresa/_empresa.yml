@@ -1,0 +1,52 @@
+version: 2
+
+# Marts da Atlântica Importadora (empresa fictícia): o dado privado da empresa
+# cruzado com os indicadores públicos do BCB. É o que o agente consulta.
+models:
+  - name: dim_fornecedor
+    description: Fornecedores estrangeiros.
+    columns:
+      - name: fornecedor_id
+        tests: [unique, not_null]
+
+  - name: dim_cliente
+    description: Clientes com contrato.
+    columns:
+      - name: cliente_id
+        tests: [unique, not_null]
+
+  - name: fct_pedidos_importacao
+    description: Pedidos em USD convertidos pela PTAX do pedido e do pagamento, com a variação cambial.
+    columns:
+      - name: pedido_id
+        tests: [unique, not_null]
+      - name: fornecedor_id
+        tests:
+          - relationships:
+              arguments: {to: ref('dim_fornecedor'), field: fornecedor_id}
+      - name: ptax_pedido
+        tests: [not_null]
+      - name: valor_brl_pedido
+        tests: [not_null]
+
+  - name: fct_receita_contratos
+    description: Receita mensal por contrato, com o reajuste anual pelo IPCA (12 meses, defasagem de 2 meses).
+    columns:
+      - name: receita_brl
+        tests: [not_null]
+      - name: cliente_id
+        tests:
+          - relationships:
+              arguments: {to: ref('dim_cliente'), field: cliente_id}
+
+  - name: fct_juros_emprestimos
+    description: Juros mensais de cada empréstimo (Selic média do mês + spread).
+    columns:
+      - name: juros_brl
+        tests: [not_null]
+
+  - name: orcado_vs_realizado
+    description: Premissas do orçamento contra dólar, IPCA e Selic realizados, por ano.
+    columns:
+      - name: ano
+        tests: [unique, not_null]

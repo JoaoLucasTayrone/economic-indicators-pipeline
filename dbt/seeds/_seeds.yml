@@ -1,0 +1,16 @@
+version: 2
+
+# Seed: dado pequeno, estático e versionado no git. Orçamento costuma nascer
+# numa planilha do financeiro, por isso entra como seed e não pelo ERP.
+seeds:
+  - name: orcamento
+    description: Premissas anuais do orçamento da Atlântica Importadora (fictícias).
+    config:
+      column_types:
+        ano: number(4,0)
+        dolar_orcado: number(10,4)
+        ipca_orcado_aa: number(6,2)
+        selic_orcada_aa: number(6,2)
+    columns:
+      - name: ano
+        tests: [unique, not_null]
