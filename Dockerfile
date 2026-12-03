@@ -10,7 +10,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    PYTEST_ADDOPTS="-p no:cacheprovider"
+    PYTEST_ADDOPTS="-p no:cacheprovider" \
+    # dbt acha o projeto e o profiles.yml sozinho; compilados e logs vão para
+    # /tmp porque o código da imagem não é gravável pelo usuário do container.
+    DBT_PROJECT_DIR=/app/dbt \
+    DBT_PROFILES_DIR=/app/dbt \
+    DBT_TARGET_PATH=/tmp/dbt/target \
+    DBT_LOG_PATH=/tmp/dbt/logs \
+    DBT_SEND_ANONYMOUS_USAGE_STATS=false
 
 WORKDIR /app
 
@@ -21,6 +28,7 @@ RUN pip install -r requirements.txt
 
 COPY src/ src/
 COPY tests/ tests/
+COPY dbt/ dbt/
 
 # Não roda como root: se o processo for comprometido, o estrago é menor.
 RUN useradd --create-home pipeline && mkdir -p data && chown pipeline data
